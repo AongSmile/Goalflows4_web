@@ -4,14 +4,15 @@ import { listProducts, deleteProduct } from "../../api/adminApi";
 import AdminTable from "../../components/admin/AdminTable";
 import useEcomStore from "../../store/eom-store";
 
-/* ---------- 2) รูปสินค้า + hover แสดงภาพตัวอย่าง ---------- */
+const PAGE_SIZE = 50;
+
+/* ---------- รูปสินค้า + hover แสดงภาพตัวอย่าง ---------- */
 const ThumbnailHover = ({ src, title, onClick }) => {
   const [pos, setPos] = useState(null);
 
   if (!src) return <span>-</span>;
 
   const handleMove = (e) => {
-    // กันพรีวิวล้นขอบจอ
     const previewSize = 260;
     const x = Math.min(e.clientX + 16, window.innerWidth - previewSize - 8);
     const y = Math.min(e.clientY + 16, window.innerHeight - previewSize - 8);
@@ -40,7 +41,7 @@ const ThumbnailHover = ({ src, title, onClick }) => {
   );
 };
 
-/* ---------- 3) Popup รายละเอียดสินค้า ---------- */
+/* ---------- Popup รายละเอียดสินค้า ---------- */
 const ProductDetailModal = ({ product, onClose }) => {
   useEffect(() => {
     if (!product) return;
@@ -100,6 +101,7 @@ const ProductDetailModal = ({ product, onClose }) => {
 
           <h3 className="text-xl font-semibold mb-2">{product.title}</h3>
 
+          <Row label="Model" value={product.slug} />
           <Row label="หมวดหมู่" value={product.category?.name} />
           <Row label="หมวดหมู่ย่อย" value={product.subcategory?.title} />
           {product.price != null && (
@@ -122,13 +124,79 @@ const ProductDetailModal = ({ product, onClose }) => {
   );
 };
 
+/* ---------- Pagination แบบตัวเลข ---------- */
+const getPageItems = (current, total) => {
+  // แสดง: 1 ... (current-1) current (current+1) ... total
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+
+  const items = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+
+  if (start > 2) items.push("...");
+  for (let i = start; i <= end; i++) items.push(i);
+  if (end < total - 1) items.push("...");
+  items.push(total);
+  return items;
+};
+
+const Pagination = ({ page, totalPages, onChange }) => {
+  if (totalPages <= 1) return null;
+
+  const btn =
+    "min-w-[36px] h-9 px-2 rounded-lg border text-sm transition-colors";
+
+  return (
+    <div className="flex items-center justify-center gap-1 mt-6 flex-wrap">
+      <button
+        onClick={() => onChange(page - 1)}
+        disabled={page === 1}
+        className={`${btn} border-gray-300 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed`}
+      >
+        ‹
+      </button>
+
+      {getPageItems(page, totalPages).map((item, i) =>
+        item === "..." ? (
+          <span key={`dots-${i}`} className="px-1 text-gray-400">
+            …
+          </span>
+        ) : (
+          <button
+            key={item}
+            onClick={() => onChange(item)}
+            className={`${btn} ${
+              item === page
+                ? "bg-[#003b6e] text-white border-[#003b6e]"
+                : "border-gray-300 hover:bg-gray-50"
+            }`}
+          >
+            {item}
+          </button>
+        )
+      )}
+
+      <button
+        onClick={() => onChange(page + 1)}
+        disabled={page === totalPages}
+        className={`${btn} border-gray-300 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed`}
+      >
+        ›
+      </button>
+    </div>
+  );
+};
+
 /* ---------- หน้าหลัก ---------- */
 const ProductAdmin = () => {
   const hasPermission = useEcomStore((state) => state.hasPermission);
   const [products, setProducts] = useState([]);
   const [error, setError] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("all"); // 1) filter
-  const [detail, setDetail] = useState(null); // 3) popup
+  const [selectedCategory, setSelectedCategory] = useState("all");
+  const [searchTitle, setSearchTitle] = useState("");
+  const [searchSlug, setSearchSlug] = useState("");
+  const [page, setPage] = useState(1);
+  const [detail, setDetail] = useState(null);
 
   const load = () =>
     listProducts(500)
@@ -138,6 +206,11 @@ const ProductAdmin = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // เปลี่ยนตัวกรอง/คำค้นหา → กลับไปหน้า 1
+  useEffect(() => {
+    setPage(1);
+  }, [selectedCategory, searchTitle, searchSlug]);
 
   const handleDelete = async (id) => {
     if (!confirm("ลบสินค้านี้?")) return;
@@ -149,7 +222,6 @@ const ProductAdmin = () => {
     }
   };
 
-  // 1) สร้างรายการหมวดหมู่จากสินค้าที่มี (ไม่ซ้ำ)
   const categories = useMemo(() => {
     const map = new Map();
     products.forEach((p) => {
@@ -158,10 +230,43 @@ const ProductAdmin = () => {
     return Array.from(map, ([id, name]) => ({ id, name }));
   }, [products]);
 
+  // กรอง: หมวดหมู่ + ชื่อสินค้า + slug
   const filteredProducts = useMemo(() => {
-    if (selectedCategory === "all") return products;
-    return products.filter((p) => String(p.category?.id) === String(selectedCategory));
-  }, [products, selectedCategory]);
+    const t = searchTitle.trim().toLowerCase();
+    const s = searchSlug.trim().toLowerCase();
+
+    return products.filter((p) => {
+      if (
+        selectedCategory !== "all" &&
+        String(p.category?.id) !== String(selectedCategory)
+      )
+        return false;
+      if (t && !(p.title || "").toLowerCase().includes(t)) return false;
+      if (s && !(p.slug || "").toLowerCase().includes(s)) return false;
+      return true;
+    });
+  }, [products, selectedCategory, searchTitle, searchSlug]);
+
+  // แบ่งหน้า
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedProducts = useMemo(() => {
+    const start = (currentPage - 1) * PAGE_SIZE;
+    return filteredProducts.slice(start, start + PAGE_SIZE);
+  }, [filteredProducts, currentPage]);
+
+  const startItem = filteredProducts.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
+  const endItem = Math.min(currentPage * PAGE_SIZE, filteredProducts.length);
+
+  const hasFilter = selectedCategory !== "all" || searchTitle || searchSlug;
+  const clearFilters = () => {
+    setSelectedCategory("all");
+    setSearchTitle("");
+    setSearchSlug("");
+  };
+
+  const inputCls =
+    "border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#003b6e]";
 
   return (
     <div>
@@ -177,25 +282,50 @@ const ProductAdmin = () => {
         )}
       </div>
 
-      {/* 1) Dropdown เลือกหมวดหมู่ */}
-      <div className="flex items-center gap-3 mb-4">
-        <label className="text-sm text-gray-600">หมวดหมู่:</label>
+      {/* ตัวกรอง + ค้นหา */}
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <select
           value={selectedCategory}
           onChange={(e) => setSelectedCategory(e.target.value)}
-          className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#003b6e]"
+          className={inputCls}
         >
-          <option value="all">ทั้งหมด ({products.length})</option>
+          <option value="all">ทุกหมวดหมู่ ({products.length})</option>
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
             </option>
           ))}
         </select>
-        <span className="text-xs text-gray-400">
-          แสดง {filteredProducts.length} รายการ
-        </span>
+
+        <input
+          type="text"
+          value={searchTitle}
+          onChange={(e) => setSearchTitle(e.target.value)}
+          placeholder="ค้นหาชื่อสินค้า..."
+          className={`${inputCls} w-56`}
+        />
+
+        <input
+          type="text"
+          value={searchSlug}
+          onChange={(e) => setSearchSlug(e.target.value)}
+          placeholder="ค้นหา Model (Slug)..."
+          className={`${inputCls} w-56`}
+        />
+
+        {hasFilter && (
+          <button
+            onClick={clearFilters}
+            className="text-sm text-gray-500 hover:text-red-500 underline"
+          >
+            ล้างตัวกรอง
+          </button>
+        )}
       </div>
+
+      <p className="text-xs text-gray-400 mb-3">
+        แสดง {startItem}-{endItem} จาก {filteredProducts.length} รายการ
+      </p>
 
       {error && <p className="text-red-500 mb-4">{error}</p>}
 
@@ -223,6 +353,11 @@ const ProductAdmin = () => {
                 {row.title}
               </button>
             ),
+          },
+          {
+            key: "slug",
+            label: "Model",
+            render: (row) => row.slug || "-",
           },
           { key: "category", label: "หมวดหมู่", render: (row) => row.category?.name || "-" },
           {
@@ -255,8 +390,10 @@ const ProductAdmin = () => {
             ),
           },
         ]}
-        rows={filteredProducts}
+        rows={pagedProducts}
       />
+
+      <Pagination page={currentPage} totalPages={totalPages} onChange={setPage} />
 
       <ProductDetailModal product={detail} onClose={() => setDetail(null)} />
     </div>
